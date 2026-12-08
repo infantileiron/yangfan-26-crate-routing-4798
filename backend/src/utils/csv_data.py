@@ -14,8 +14,8 @@ def parse_csv(contents, columns):
         rows = []
         seen = set()
         for line, record in enumerate(reader, start=2):
-            if len(rows) == 5000:
-                raise ValueError("每份数据最多 5,000 条。")
+            if len(rows) == 6000:
+                raise ValueError("每份数据最多 6,000 条。")
             if None in record or None in record.values():
                 raise ValueError(f"第 {line} 行列数与表头不符。")
             converted = {field["key"]: coerce(record[field["key"]].strip(), field, line) for field in columns}

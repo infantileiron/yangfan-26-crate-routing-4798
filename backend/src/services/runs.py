@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from src.business.profile import PROFILE
 from src.config.settings import Session, redis
+from src.constants.workflow import Stage
 from src.models.run import Run
 from src.schemas.resources import run_view
 from src.services import datasets
@@ -33,7 +34,12 @@ def submit(body, actor):
         raise HTTPException(422, f"「{control['label']}」超出允许范围。")
     with Session.begin() as db:
         datasets.require(db, body.dataset_id)
-        run = Run(dataset_id=body.dataset_id, label=body.label, parameter=body.parameter, actor=actor)
+        if body.base_run_id is not None:
+            base = require(db, body.base_run_id)
+            if base.status != Stage.SUCCEEDED.value:
+                raise HTTPException(409, "基准计算单尚未成功，不能并入晚到数据。")
+        run = Run(dataset_id=body.dataset_id, label=body.label, parameter=body.parameter,
+                  actor=actor, base_run_id=body.base_run_id)
         db.add(run)
         db.flush()
         record(db, actor, "run_queued", run.id)

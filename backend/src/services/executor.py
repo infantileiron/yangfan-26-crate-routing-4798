@@ -8,9 +8,10 @@ from sqlalchemy import and_, or_, select, update
 from src.business.algorithm import analyze
 from src.business.profile import PROFILE
 from src.config.settings import ARTIFACTS, Session
-from src.constants.workflow import Stage
+from src.constants.workflow import Decision, Stage
 from src.models.base import new_id, utcnow
 from src.models.dataset import Dataset
+from src.models.review import Review
 from src.models.run import Run
 from src.services.audit import record
 from src.services.exports import result_keys
@@ -43,7 +44,7 @@ def claim():
         run.started_at = utcnow()
         run.attempts += 1
         dataset = db.get(Dataset, run.dataset_id)
-        return run.id, run.lease, run.parameter, dataset.rows
+        return run.id, run.lease, run.parameter, dataset.rows, run.base_run_id
 
 
 def verify_result(result):
@@ -61,13 +62,46 @@ def verify_result(result):
     return result
 
 
+def merge_late(base_run_id, late_rows):
+    """并入晚到的复测读数：沿基准链回溯，以最初计算单的数据为底，各轮晚到行
+    按样本号逐层覆盖去重；链上历次签发（approve）的筐保持原线。
+    返回 (合并后的行, 签发锁定的分线)。"""
+    with Session() as db:
+        chain = []
+        run = db.get(Run, base_run_id)
+        if run is None or run.status != Stage.SUCCEEDED.value or run.result is None:
+            raise ValueError("基准计算单不存在或尚未成功，无法并入晚到数据。")
+        while run is not None:
+            chain.append(run)
+            run = db.get(Run, run.base_run_id) if run.base_run_id else None
+        versions = [db.get(Dataset, item.dataset_id).rows for item in reversed(chain)]
+        locked = {}
+        for item in reversed(chain):  # 由早到晚，晚签发的覆盖先签发的
+            review = db.scalar(select(Review).where(Review.run_id == item.id))
+            if review and review.decision == Decision.APPROVE.value:
+                lanes = {row["sample_id"]: row["decision"] for row in item.result["rows"]}
+                for sample in dict.fromkeys(review.samples):
+                    if sample in lanes:
+                        locked[sample] = lanes[sample]
+    merged = {}
+    for rows in versions:
+        for row in rows:
+            merged[row["sample_id"]] = row
+    for row in late_rows:
+        merged[row["sample_id"]] = row
+    return list(merged.values()), locked
+
+
 def execute(job):
-    run_id, lease, parameter, rows = job
+    run_id, lease, parameter, rows, base_run_id = job
     artifact = None
     result = None
     error = None
     try:
-        result = verify_result(analyze(rows, parameter))
+        locked = None
+        if base_run_id:
+            rows, locked = merge_late(base_run_id, rows)
+        result = verify_result(analyze(rows, parameter, locked=locked))
         artifact = f"{run_id}-{lease}.csv"
         path = ARTIFACTS / artifact
         temporary = path.with_suffix(".tmp")

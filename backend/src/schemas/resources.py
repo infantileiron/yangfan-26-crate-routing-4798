@@ -18,7 +18,7 @@ def dataset_view(dataset, include_rows=False):
 def run_view(run, include_result=False):
     item = {
         "id": run.id, "dataset_id": run.dataset_id, "label": run.label, "parameter": run.parameter,
-        "status": run.status, "error": run.error, "actor": run.actor,
+        "status": run.status, "error": run.error, "actor": run.actor, "base_run_id": run.base_run_id,
         "created_at": utc(run.created_at), "started_at": utc(run.started_at),
         "finished_at": utc(run.finished_at),
     }
